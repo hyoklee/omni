@@ -123,6 +123,32 @@ typedef SSIZE_T ssize_t;
 #include "Poco/URI.h"
 #include "format/globus_utils.h"
 
+// MemorySanitizer helper. The CI MSan build compiles wrp/omni with
+// -fsanitize=memory but links the runner's uninstrumented libstdc++. Strings
+// produced by its out-of-line operations (e.g. std::string::operator+, which
+// lives in libstdc++.so, not inlined) are seen as "uninitialized" by MSan even
+// though their bytes are valid. Explicitly mark such a buffer initialized
+// before passing it to libc/libstdc++ I/O so MSan does not raise a
+// use-of-uninitialized-value false positive (and abort the program before it
+// reaches its real exit path). Compiles to a no-op without MSan.
+#if defined(__has_feature)
+#  if __has_feature(memory_sanitizer)
+#    include <sanitizer/msan_interface.h>
+#    define OMNI_MSAN_UNPOISON(p, n) __msan_unpoison((p), (n))
+#  endif
+#endif
+#ifndef OMNI_MSAN_UNPOISON
+#  define OMNI_MSAN_UNPOISON(p, n) ((void)0)
+#endif
+
+namespace {
+// Mark a std::string's character buffer (including the NUL terminator) as
+// initialized for MemorySanitizer. No-op in non-MSan builds.
+inline void OmniMsanUnpoison(const std::string& s) {
+  OMNI_MSAN_UNPOISON(const_cast<char*>(s.data()), s.size() + 1);
+}
+}  // namespace
+
 // Compatibility wrapper for older POCO versions that don't have SHA2Engine256
 // SHA2Engine256 was added in POCO 1.12.0 (0x010C0000)
 #if !defined(__OpenBSD__) && !defined(__NetBSD__)
@@ -399,6 +425,7 @@ int OMNI::WriteMeta(const std::string& name, const std::string& tags) {
 }
 
 std::string OMNI::ReadConfigFile(const std::string& config_path) {
+  OmniMsanUnpoison(config_path);
   std::ifstream config_file(config_path);
   if (!config_file.is_open()) {
 #ifdef USE_DATAHUB
